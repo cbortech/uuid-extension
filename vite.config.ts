@@ -9,13 +9,13 @@ export default defineConfig({
   plugins: [
     dts({
       include: ['src/**/*'],
+      exclude: ['src/**/*.test.ts'],
       outDir: 'dist',
-      rollupTypes: true,
     }),
   ],
   build: {
     lib: {
-      entry: resolve(__dirname, 'src/index.ts'),
+      entry: resolve(import.meta.dirname, 'src/index.ts'),
       name: 'uuid-extension',
       formats: ['es', 'cjs'],
       fileName: (format) => {

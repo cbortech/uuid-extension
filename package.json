@@ -72,7 +72,7 @@
     "@cbortech/cbor": "^0.27.0"
   },
   "devDependencies": {
-    "@cbortech/cbor": "^0.27.0",
+    "@cbortech/cbor": "^0.27.3",
     "@types/node": "^24.13.3",
     "@typescript/typescript6": "^6.0.2",
     "@vitest/browser": "^4.1.10",

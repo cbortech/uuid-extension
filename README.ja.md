@@ -82,6 +82,19 @@ const bare = cbor.fromCDN("uuid'019e226f-78d8-7892-8c91-79013e6905e2'");
 console.log(bare.toJS()); // Uint8Array
 ```
 
+パース済みのドキュメントでも、`toJS()` のオプションでどちらの形にするかを選べます(`@cbortech/cbor` 0.27.1 以降):
+
+```ts
+import { CBOR } from '@cbortech/cbor';
+import { uuid, uuid_as_UUID } from '@cbortech/uuid-extension';
+
+const item = CBOR.fromCDN("UUID'019e226f-78d8-7892-8c91-79013e6905e2'", {
+  extensions: [uuid],
+});
+item.toJS(); // Uint8Array
+item.toJS({ extensions: [uuid_as_UUID] }); // UUID object
+```
+
 ## CDN 形式
 
 - `uuid'019e226f-78d8-7892-8c91-79013e6905e2'` — 生の 16 バイト文字列を生成する。

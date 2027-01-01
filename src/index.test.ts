@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
-import { CBOR, type ParseWarning } from '@cbortech/cbor';
-import { CborByteString, CborTag } from '@cbortech/cbor/ast';
+import { CBOR, Tag, type ParseWarning } from '@cbortech/cbor';
+import { CborByteString, CborTag, type CborItem } from '@cbortech/cbor/ast';
+import { decideTaggedAppSeqRendering } from '@cbortech/cbor/cdn';
 import { UUID } from '@cbortech/uuid';
 import {
   CborTaggedUuidAsUUIDExt,
@@ -476,3 +477,139 @@ describe('uuid — strict: false', () => {
     expect(() => cbor.fromCDN(`uuid<<h'${BYTES_HEX}'>>`)).toThrow(SyntaxError);
   });
 });
+
+describe('uuid — content that is no UUID', () => {
+  // Such nodes are never made by the extension itself, but can be constructed
+  const short = () => new CborByteString(new Uint8Array(3));
+
+  test('is written in generic notation', () => {
+    expect(new CborUuidExt(new Uint8Array(3)).toCDN()).toBe("h'000000'");
+    expect(new CborTaggedUuidExt(short()).toCDN()).toBe("37(h'000000')");
+    expect(
+      new CborTaggedUuidExt(new CborUuidExt(new Uint8Array(3))).toCDN()
+    ).toBe("37(h'000000')");
+  });
+});
+
+describe('uuid — options for the content of 37(...)', () => {
+  const HEX = TEXT.replace(/-/g, '');
+  const BASE64 = 'AZ4ib3jYeJKMkXkBPmkF4g';
+
+  test('bstrEncoding applies when UUID notation is not possible', () => {
+    const value = cbor.fromCDN(`37(h'${HEX}'_1)`);
+    expect(value.toCDN({ bstrEncoding: 'base64' })).toBe(
+      `37(b64'${BASE64}'_1)`
+    );
+    expect(value.toCDN({ bstrEncoding: 'base64' })).toBe(
+      new CBOR().fromCDN(`37(h'${HEX}'_1)`).toCDN({ bstrEncoding: 'base64' })
+    );
+  });
+
+  test('itemOptions is given the path of the content', () => {
+    const paths: (readonly unknown[])[] = [];
+    const value = cbor.fromCDN(`{"a": [37(h'${HEX}'_1)]}`);
+    const cdn = value.toCDN({
+      itemOptions: (_item, ctx) => {
+        if (!(ctx.parent instanceof CborTaggedUuidExt)) return undefined;
+        paths.push(ctx.path);
+        return { bstrEncoding: 'base64' };
+      },
+    });
+    expect(paths).toEqual([['a', 0]]);
+    expect(cdn).toBe(`{"a":[37(b64'${BASE64}'_1)]}`);
+  });
+});
+
+describe('uuid — byte strings in an app-sequence', () => {
+  test.each(["uuid<<h'ff'>>", "UUID<<h'ff'>>"])(
+    '%s that is not UTF-8 is a SyntaxError',
+    (text) => {
+      expect(() => cbor.fromCDN(text)).toThrow(SyntaxError);
+      expect(() => cbor.fromCDN(text)).toThrow(/not valid UTF-8/);
+    }
+  );
+
+  test('a leading U+FEFF is not dropped silently', () => {
+    // As for the same text in a text string
+    for (const text of [
+      `uuid<<'\\ufeff${TEXT}'>>`,
+      `uuid<<"\\ufeff${TEXT}">>`,
+    ]) {
+      expect(() => cbor.fromCDN(text)).toThrow(/non-standard UUID format/);
+      const warnings: ParseWarning[] = [];
+      const value = cbor.fromCDN(text, {
+        strict: false,
+        onWarning: (w) => warnings.push(w),
+        silent: true,
+      });
+      expect((value as CborUuidExt).value).toEqual(BYTES);
+      expect(warnings).toHaveLength(1);
+    }
+  });
+});
+
+describe('uuid — ToJSOptions.extensions', () => {
+  const parse = (extension: typeof uuid): CborItem =>
+    new CBOR({ extensions: [extension] }).fromCDN(
+      `[UUID'${TEXT}', uuid'${TEXT}']`
+    );
+
+  test('uuid_as_UUID gives UUID objects for nodes parsed with uuid', () => {
+    const [tagged, bare] = parse(uuid).toJS({
+      extensions: [uuid_as_UUID],
+    }) as unknown[];
+    expect(tagged).toBeInstanceOf(UUID);
+    expect(String(tagged)).toBe(TEXT);
+    expect(bare).toEqual(BYTES);
+  });
+
+  test('uuid gives the same as parsing with it for nodes of uuid_as_UUID', () => {
+    for (const stripTags of [false, true]) {
+      const result = parse(uuid_as_UUID).toJS({
+        extensions: [uuid],
+        stripTags,
+      }) as unknown[];
+      const expected = parse(uuid).toJS({ stripTags }) as unknown[];
+      expect(result).toEqual(expected);
+      expect(result[0]).toBeInstanceOf(Uint8Array);
+      expect(Tag.get(result[0])).toBe(stripTags ? undefined : 37n);
+    }
+  });
+});
+
+// Needs the `node` parameter that decideTaggedAppSeqRendering() has since the
+// version after 0.27.3. Drop the condition once that is the minimum version.
+describe.skipIf(decideTaggedAppSeqRendering.length < 6)(
+  'uuid — source that no longer fits the node',
+  () => {
+    const HEX = TEXT.replace(/-/g, '');
+    const CHANGED = `ff${TEXT.slice(2)}`;
+
+    test.each([
+      [`uuid<<"${TEXT}">>`, `uuid'${CHANGED}'`],
+      [`UUID<<"${TEXT}">>`, `UUID'${CHANGED}'`],
+      [`37(h'${HEX}')`, `37(h'${CHANGED.replace(/-/g, '')}')`],
+    ])('%s with changed bytes', (text, expected) => {
+      const value = cbor.fromCDN(text);
+      const bytes = value instanceof CborTag ? value.content : value;
+      (bytes as CborByteString).value[0] = 0xff;
+      expect(value.toCDN({ preserveAppPrefix: true })).toBe(expected);
+    });
+
+    test('37(...) with a changed width of the byte string', () => {
+      const value = cbor.fromCDN(`37(h'${HEX}')`) as CborTaggedUuidExt;
+      (value.content as CborByteString).encodingWidth = 1;
+      expect(value.toCDN({ preserveAppPrefix: true })).toBe(`37(h'${HEX}'_1)`);
+    });
+
+    test('comments keep a notation that has a place for them', () => {
+      const options = { preserveComments: true, indent: 2 } as const;
+      expect(
+        cbor.fromCDN(`37(/x/ h'${HEX}' /y/)`, options).toCDN(options)
+      ).toBe(`37(\n  /x/ h'${HEX}' /y/\n)`);
+      expect(
+        cbor.fromCDN(`uuid<</x/ "${TEXT}" /y/>>`, options).toCDN(options)
+      ).toBe(`uuid<</x/ "${TEXT}" /y/>>`);
+    });
+  }
+);
